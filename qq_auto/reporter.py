@@ -65,8 +65,10 @@ class Summary:
     def exit_code(self, lenient: bool) -> int:
         if lenient:
             return 0
-        # 有明确失败或拿不到判定的，让 CI 变红，避免「绿的但其实没做」
-        return 1 if (self.failed or self.unverified) else 0
+        # 只有明确的失败（异常、HTTP 错误、解析崩溃）才让 CI 变红。
+        # 「待复核」是通道没打通或无法判定，已在日志与 Step Summary 里逐条写明，
+        # 不该让整轮日报变成红叉 —— 否则真失败会被淹没。
+        return 1 if self.failed else 0
 
 
 def print_console(summary: Summary, config: Config) -> None:

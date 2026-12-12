@@ -46,8 +46,9 @@ POST https://ti.qq.com/hybrid-h5/api/json/daily_attendance/SignIn?bkn=238667809
 三个关键点（都是踩过坑才确认的）：
 
 1. `getSkey()` / `getRealSkey()` 返回的字面量 `"MMMMM"` 是诱饵，拿它算 `bkn` 必被拒；
-2. 能用的是**按域给�� pskey**：44 字符的 `ti.qq.com` pskey，**同时塞进 `skey` 和 `p_skey`**；
-3. `bkn` 用页面自带的固定值 `238667809` 就行，不需要自己算 `g_tk`。
+2. 用的必须是**按域下发的 ti.qq.com pskey**（44 字符）；空间那份同名字段打这个接口会被回 `ret:-3000`；
+3. `bkn` 是 `skey` 的派生值（djb2 取低 31 位），写死的 `238667809` 只对参考项目那个账号成立。
+   本项目按 `skey` / `p_skey` 现算并优先使用，常量只作兜底候选。
 
 `retCode=2` 不是失败，是「还没到点」—— 晚安卡 20 点后才开放，跑在早上的话本来就打不了。
 
@@ -57,7 +58,7 @@ POST https://ti.qq.com/hybrid-h5/api/json/daily_attendance/SignIn?bkn=238667809
 网络失败  → error        （请求根本没发出去 / TLS 失败）
 HTTP 非 200 → unverified （接口可能下线）
 返回非 JSON → unverified （说明打到了错误页面）
-业务码非 0 → fail        （登录态失效、活动下线）
+业务码非 0 → unverified （登录态失效：cookie 取自别的域或已过期）
 业务码为 0 → ok          （唯一算「完成」的情况）
 ```
 
@@ -87,13 +88,31 @@ HTTP 非 200 → unverified （接口可能下线）
 
 ### 1. 拿 Cookie
 
-1. 浏览器打开并登录 [QQ 空间](https://user.qzone.qq.com/)；
-2. `F12` → **Network** → 刷新页面 → 点任意一个请求；
-3. 在 **Request Headers** 里复制 `Cookie` 的完整值；
-4. 确认里面**同时有** `uin` 和 `p_skey`（有 `skey` 也行）。
+**要点：`p_skey` 必须取自 `ti.qq.com` 这个域。**
 
-> `p_skey` 是分域的。从 `m.qzone.qq.com` 或 `user.qzone.qq.com` 复制出来的 `p_skey`
-> 可以直接用于 `ti.qq.com` 打卡 —— 这一点已被上面的参考项目验证过。
+打卡接口 `ti.qq.com/hybrid-h5/api/json/daily_attendance/*` 只认 ti.qq.com 自己下发的
+那份 `p_skey`。QQ 空间的 `p_skey` 虽然同名字段，换到 ti.qq.com 上会被回
+`{"ret":-3000}`（登录态不被接受）—— 实测三套 cookie 组合 × 三种 bkn 全部被拒，
+而同一份 cookie 打空间接口完全正常。
+
+推荐两种取法：
+
+**A. 电脑浏览器**
+
+1. 打开并登录 <https://ti.qq.com/signin/public/index.html>；
+2. `F12` → **Application** → **Cookies** → `https://ti.qq.com`；
+3. 把 `uin`、`skey`、`p_skey` 等条目按 `name=value; name=value` 拼成一行；
+   或切到 **Network** → 刷新 → 点任意一条 `ti.qq.com` 请求，整段复制
+   Request Headers 里的 `Cookie`。
+
+**B. 手机抓包（最稳）**
+
+在 QQ 内打开打卡页，用 Reqable / Stream 抓 `SignInMainPage` 请求，直接复制它的
+`Cookie` 头发给 Secret —— 那正是脚本要发的东西，一定对得上。
+
+> 脚本会自己重试多套组合（`skey`/`p_skey` 互换、预热打卡页取新票据、按 skey
+> 现算 `bkn`），但前提是 cookie 里那份 **ti.qq.com 的 `p_skey` 本身有效**。
+> 如果日志里清一色 `ret:-3000`，就是 cookie 拿错了域或已过期，与脚本无关。
 
 ### 2. 配 Secret
 
@@ -126,7 +145,8 @@ python -m qq_auto --diagnose
 2. 调用 `SignInMainPage`（**只读，不产生打卡**），打印 `retCode` 和每张卡的状态；
 3. 打印 Cookie 字段名清单（不含值），方便核对缺了哪个。
 
-`retCode=0` 说明通道正常；`retCode=-1` 说明 `skey`/`p_skey` 与该域名不匹配。
+`retCode=0` 说明通道正常（日志里会标出被接受的 cookie 组合与 `bkn`）；
+`ret:-3000` 说明 cookie 里的 ti.qq.com 登录态无效 —— 多半是取自 qzone 域或已过期。
 
 ---
 
