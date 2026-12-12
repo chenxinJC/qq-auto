@@ -769,22 +769,55 @@ function openProfileCard() {
   return pkg === QQ;
 }
 
-/** 在当前页找「等级」类入口并点进去 */
-function tapLevelEntry() {
-  var words = ["我的等级", "QQ等级", "等级详情", "等级加速", "等级"];
-  for (var i = 0; i < words.length; i++) {
-    var n = findText([words[i]], 2000);
-    if (n) {
-      L("  命中入口「" + words[i] + "」");
-      tapNode(n, words[i]);
-      sleep(2500);
-      return true;
-    }
+/** 在「我的资料」页点等级徽章。等级信息在 desc 里（text 是一串符号），必须用 descContains */
+function tapLevelBadge() {
+  var n = descContains("等级").findOnce();
+  if (!n) n = textContains("等级").findOnce();
+  if (!n) {
+    L("  没找到等级徽章");
+    return false;
   }
-  return false;
+  var label = "";
+  try {
+    label = n.desc() || n.text() || "";
+  } catch (e) {}
+  L("  点等级徽章：「" + label + "」");
+  tapNode(n, "等级徽章");
+  sleep(3000);
+  return true;
 }
 
-/** 综合导航：把 QQ 带到「我的等级 / 任务列表」页 */
+/** 进「我的资料」页：点左上角头像 */
+function openMyProfile() {
+  if (descContains("等级").findOnce() || text("我的资料").findOnce()) {
+    L("✓ 已在「我的资料」页");
+    return true;
+  }
+
+  L("点左上角头像进个人资料…");
+  var cands = ["头像", "查看大头像或编辑头像"];
+  for (var i = 0; i < cands.length; i++) {
+    var n = descContains(cands[i]).findOnce();
+    if (n) {
+      L("  命中「" + cands[i] + "」");
+      tapNode(n, cands[i]);
+      sleep(2800);
+      break;
+    }
+  }
+
+  if (!descContains("等级").findOnce() && !text("我的资料").findOnce()) {
+    L("  desc 没命中，按坐标点头像兜底");
+    try {
+      click(Math.round(device.width * 0.09), Math.round(device.height * 0.055));
+    } catch (e) {}
+    sleep(2800);
+  }
+
+  return !!(descContains("等级").findOnce() || text("我的资料").findOnce());
+}
+
+/** 综合导航：QQ → 我的资料 → 等级徽章 → 任务列表 */
 function reachTaskPage() {
   if (onLevelPage()) {
     L("✓ 已经在等级页");
@@ -792,42 +825,44 @@ function reachTaskPage() {
   }
 
   if (!launchQQ()) return false;
-
-  // QQ 恢复到上次的页面，可能直接就对了
   if (onLevelPage()) {
     L("✓ QQ 恢复后就在等级页");
     return true;
   }
 
-  // 路 1：scheme 打开资料卡 → 点等级
+  // 主路：头像 → 我的资料 → 等级徽章，全程无障碍点击，不依赖 scheme
+  if (openMyProfile()) {
+    if (tapLevelBadge()) {
+      for (var k = 0; k < 3; k++) {
+        if (onLevelPage()) {
+          L("✓ 已进入等级页");
+          return true;
+        }
+        swipeUp();
+        sleep(1500);
+      }
+    }
+  }
+
+  // 备路：scheme 打开资料卡（MIUI 会弹一次确认，慢一点再判断）
+  L("尝试 scheme 打开资料卡…");
   if (openProfileCard()) {
     if (onLevelPage()) {
       L("✓ scheme 直达等级页");
       return true;
     }
-    if (tapLevelEntry() && onLevelPage()) {
-      L("✓ 经资料卡进入等级页");
+    if (tapLevelBadge() && onLevelPage()) {
+      L("✓ 经 scheme 资料卡进入等级页");
       return true;
     }
   }
 
-  // 路 2：QQ 首页里找等级入口
-  L("在 QQ 首页找等级入口…");
-  if (tapLevelEntry() && onLevelPage()) {
-    L("✓ 从首页进入等级页");
-    return true;
-  }
-
-  // 路 3：滚动几屏继续找
+  // 兜底：滚动继续找
   for (var i = 0; i < 3; i++) {
     swipeUp();
     sleep(1200);
     if (onLevelPage()) {
       L("✓ 滚动后找到等级页");
-      return true;
-    }
-    if (tapLevelEntry() && onLevelPage()) {
-      L("✓ 滚动 + 点击进入等级页");
       return true;
     }
   }
