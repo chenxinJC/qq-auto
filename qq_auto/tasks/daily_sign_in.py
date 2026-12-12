@@ -367,11 +367,18 @@ class DailySignInTask(Task):
             cookies=cookie,
             label=label,
         )
+        # 无论成败都把原始响应摘要带回上游：业务码字段名在版本间会变
+        # （retCode / ret），只看「无返回码」四个字无法定位问题。
+        snippet = " ".join((resp.text or "").split())[:200]
         if not resp.ok:
-            return None, resp.error
+            return None, f"{resp.error}｜{snippet}"
         if not resp.is_json:
-            return None, f"返回非 JSON：{resp.text[:120]}"
-        return resp.business_code("retCode"), resp.brief()
+            return None, f"返回非 JSON｜HTTP {resp.status} {snippet}"
+
+        code = resp.business_code("retCode")
+        if code is None:
+            code = resp.business_code("ret")
+        return code, f"HTTP {resp.status} {snippet}"
 
     def _sign_body(
         self,

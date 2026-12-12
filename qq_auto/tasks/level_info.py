@@ -24,6 +24,10 @@ LEVEL_URL = "https://ti.qq.com/qqlevel/index?_wv=3&_wwv=1&tab=7&source=1"
 
 STATE_MARK = "__INITIAL_STATE__"
 
+# ti.qq.com 未登录时返回的 SPA 骨架页实测约 5.7KB；低于这个门槛且没有状态数据，
+# 就基本可以判定是「没登录」而不是「页面改版」。
+SPA_SHELL_BYTES = 20000
+
 # 候选字段（不同版本出现过不同命名），在整页 HTML 上兜底匹配
 LEVEL_PATTERNS = (
     r'"iLevel"\s*:\s*(\d+)',
@@ -219,9 +223,21 @@ class LevelInfoTask(Task):
                     "登录态可能有效（已解析出页面状态），但没匹配到等级字段，字段名可能已变更",
                     evidence,
                 )
+            # 未登录时 ti.qq.com 只吐 SPA 骨架（实测约 5.7KB，数据全靠 XHR），
+            # 登录后才会把 __INITIAL_STATE__ 内联进 HTML。因此「短页面 + 无状态」
+            # 指向的是 Cookie 域不对，而不是页面改版。
+            if len(html) < SPA_SHELL_BYTES:
+                evidence.append(
+                    f"页面仅 {len(html)} 字节且无状态数据，符合 ti.qq.com 未登录骨架页特征"
+                )
+                return self.result(
+                    STATUS_UNVERIFIED,
+                    "等级页只回了未登录骨架页：这份 Cookie 对 ti.qq.com 无效，需从 ti.qq.com 域重新导出",
+                    evidence,
+                )
             return self.result(
                 STATUS_UNVERIFIED,
-                "等级页可访问但未解析出等级字段（页面结构可能已变更）",
+                "等级页内容较长但未解析出等级字段，字段名或数据接口可能已变更",
                 evidence,
             )
 

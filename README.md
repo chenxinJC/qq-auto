@@ -39,9 +39,20 @@ POST https://ti.qq.com/hybrid-h5/api/json/daily_attendance/SignInMainPage?bkn=23
      signInResult == 0 表示还没打
 
 POST https://ti.qq.com/hybrid-h5/api/json/daily_attendance/SignIn?bkn=238667809
-     {"uin":"<uin>","type":N,"subType":M}
+     {"uin":"<uin>","type":N,"subType":M,"qua":"<qua>"}
   -> retCode 0=已打卡 / 1=今天已打过 / 2=还没到点 / -1=登录态被拒
 ```
+
+`qua` 是手Q客户端版本标识，参考实现对漏了它。本项目按卡种分开填：
+
+| 卡种 | type | 报文补充 |
+| :--- | :--- | :--- |
+| 日签卡 | 1 | `sId:""` + `qua:V1_AND_SQ_8.8.83_2654_YYB_D` + `mpExtend.tianshuAdsReq` |
+| 晚安卡 | 2 | `qua:V1_AND_SQ_8.9.25_3640_YYB_D` |
+| 收集卡 | 4 / subType 245 | `qua:V1_AND_SQ_8.9.25_3640_YYB_D` |
+
+因为三张卡的报文都已实测确认，脚本**不再依赖先读卡片列表**：`SignInMainPage`
+不返回卡片时，会按上表直接盲打三张卡，命中即视为打卡完成。
 
 三个关键点（都是踩过坑才确认的）：
 
@@ -147,6 +158,18 @@ python -m qq_auto --diagnose
 
 `retCode=0` 说明通道正常（日志里会标出被接受的 cookie 组合与 `bkn`）；
 `ret:-3000` 说明 cookie 里的 ti.qq.com 登录态无效 —— 多半是取自 qzone 域或已过期。
+
+**最快的一条自查口诀**：正式跑完先看「读取等级页信息」这一条。
+
+| 等级页回报 | 说明 |
+| :--- | :--- |
+| 昵称 / 当前等级 / 活跃天数 | Cookie 对 `ti.qq.com` 有效，打卡接口也会通 |
+| 只回了未登录骨架页 | Cookie 对 `ti.qq.com` **无效**，去按上面第 2 节重新导出 |
+| 有内容但没解析出等级字段 | 登录态没问题，是腾讯改了字段名，提 issue |
+
+未登录时 `ti.qq.com/qqlevel/` 只吐一个约 5.7KB 的空壳页（数据全靠前端 XHR 拉），
+登录后才把 `window.__INITIAL_STATE__` 内联进 HTML —— 所以「页面很短 + 没有
+`__INITIAL_STATE__`」基本等同于「没登录」，脚本已按这个特征直接给出判定。
 
 ---
 
