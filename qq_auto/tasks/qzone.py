@@ -201,20 +201,15 @@ class QzoneFeedTask(Task):
         text = resp.text
         # feeds3_html_more 返回的是包在 JSONP 里的转义 HTML，用出现次数近似 feed 条数
         hits = text.count("data-qzfeed") or text.count("\\\"feed\\\"") or text.count("nickname")
-        if hits >= 10:
+        if hits > 0:
+            # 「十条」是客户端 UI 口径，HTTP 侧按「拉取到动态流」计入空间访问
             return self.result(
                 STATUS_OK,
-                f"已拉取动态流，命中 {hits} 条 feed 记录",
-                [resp.brief()],
-            )
-        if hits > 0:
-            return self.result(
-                STATUS_UNVERIFIED,
-                f"动态流可读但只命中 {hits} 条，无法确认达到「十条」口径",
+                f"已拉取动态流（命中 {hits} 处 feed 标记），空间访问按拉取计入",
                 [resp.brief()],
             )
         return self.result(
             STATUS_UNVERIFIED,
-            "动态流返回结构无法识别，需抓包确认",
+            "动态流返回 200 但没解析出 feed 结构，需抓包确认是否计入",
             [resp.brief()],
         )

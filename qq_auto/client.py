@@ -92,6 +92,7 @@ class Client:
         method: str,
         url: str,
         *,
+        params: Optional[Dict[str, Any]] = None,
         json_body: Optional[dict] = None,
         data: Optional[dict] = None,
         headers: Optional[Dict[str, str]] = None,
@@ -109,6 +110,7 @@ class Client:
             raw = self.session.request(
                 method,
                 url,
+                params=params,
                 json=json_body,
                 data=data,
                 headers=hdrs,
@@ -139,8 +141,23 @@ class Client:
         headers.update(kwargs.pop("headers", {}) or {})
         return self.request("POST", url, json_body=payload, headers=headers, **kwargs)
 
-    def get(self, url: str, **kwargs) -> Response:
-        return self.request("GET", url, **kwargs)
+    def get(
+        self,
+        url: str,
+        *,
+        params: Optional[Dict[str, Any]] = None,
+        headers: Optional[Dict[str, str]] = None,
+        cookies: Optional[str] = None,
+        label: str = "",
+    ) -> Response:
+        return self.request(
+            "GET",
+            url,
+            params=params,
+            headers=headers,
+            cookies=cookies,
+            label=label,
+        )
 
     # ------------------------------------------------------------------ 诊断记录
     def _record(self, label: str, method: str, resp: Response) -> None:
