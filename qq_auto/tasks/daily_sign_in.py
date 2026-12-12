@@ -247,7 +247,9 @@ class DailySignInTask(Task):
                     cards = self._attempt(uin, f"{uin_key}/{label}", cookie, failures)
                     if cards is not None:
                         return uin, cookie, cards, ""
-        return "", "", None, "；".join(failures)
+        total = len(failures)
+        tail = "；".join(failures[-3:]) if failures else "无"
+        return "", "", None, f"共试 {total} 种 uin/票据/bkn 组合全被拒。最近 3 条：{tail}"
 
     def _attempt(
         self,
