@@ -17,7 +17,7 @@ bkn 用页面自带的固定值，不需要自己算 g_tk。
 from __future__ import annotations
 
 import datetime as _dt
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ..config import ATTENDANCE_BKN, cookie_variants
 from .base import (
@@ -194,9 +194,10 @@ class DailySignInTask(Task):
     def _resolve(self, uin: str) -> Tuple[str, Optional[List[_Card]], str]:
         """找出一套被服务端接受的登录态组合，成功后缓存给同轮其它卡复用。
 
-        p_skey 是按子域隔离的：ti.qq.com 与 user.qzone.qq.com 各有一份，
-        从浏览器复制时很容易拿到空间那份，服务端就回 ret:-3000（登录态不被接受）。
-        与其猜，不如把几种组合依次交给服务端裁决 —— SignInMainPage 是只读查询。
+        ti.qq.com 的票据与 QQ 空间不通用，直接拿空间 cookie 打接口会回
+        ret:-3000（登录态不被接受）。所以先把手上的组合交给只读的
+        SignInMainPage 裁决；全被拒时再像浏览器那样打开一次打卡页，让服务端
+        下发属于 ti.qq.com 的 skey，然后用新票据重试一轮。
         """
         ctx = self.ctx
         if ctx.attendance_cookie:
@@ -204,18 +205,70 @@ class DailySignInTask(Task):
             return ctx.attendance_cookie, cards, err
 
         failures: List[str] = []
-        for label, cookie in cookie_variants(ctx.config.jar, uin):
-            cards, err = self._main_page(uin, cookie)
+        base = cookie_variants(ctx.config.jar, uin)
+        for label, cookie in base:
+            cards = self._attempt(uin, label, cookie, failures)
             if cards is not None:
-                if failures:
-                    self.detail(f"登录态组合「{label}」被接受，前 {len(failures)} 种被拒")
-                else:
-                    self.detail(f"登录态组合「{label}」被接受")
-                ctx.attendance_cookie = cookie
                 return cookie, cards, ""
+
+        harvested = self._harvest(uin, base[0][1] if base else "")
+        if harvested:
+            self.detail(f"预热打卡页后得到 {len(harvested)} 套新票据组合，重试")
+            for label, cookie in harvested:
+                cards = self._attempt(uin, label, cookie, failures)
+                if cards is not None:
+                    return cookie, cards, ""
+        return "", None, "；".join(failures)
+
+    def _attempt(
+        self,
+        uin: str,
+        label: str,
+        cookie: str,
+        failures: List[str],
+    ) -> Optional[List[_Card]]:
+        cards, err = self._main_page(uin, cookie)
+        if cards is None:
             failures.append(f"{label}→{err}")
             self.detail(f"组合「{label}」被拒：{err}")
-        return "", None, "；".join(failures)
+            return None
+        self.detail(f"登录态组合「{label}」被接受")
+        self.ctx.attendance_cookie = cookie
+        return cards
+
+    def _harvest(self, uin: str, base_cookie: str) -> List[Tuple[str, str]]:
+        """打开一次打卡页，把服务端下发的 qq.com 域票据收进来。
+
+        浏览器访问 https://ti.qq.com/signin/public/index.html 时会走一次
+        静默登录，服务端据此 Set-Cookie 一份属于 ti.qq.com 的 skey。脚本
+        照做一遍，再从会话 cookie 罐里捞出新增的票据拼成候选组合。
+        """
+        client = self.ctx.client
+        resp = client.get(
+            PAGE,
+            headers={"Referer": "https://ti.qq.com/", "Accept": "text/html,*/*"},
+            cookies=base_cookie,
+            label="signin page(预热)",
+        )
+        if not resp.ok:
+            self.detail(f"预热打卡页失败：{resp.error}")
+            return []
+
+        scoped: Dict[str, str] = {}
+        for item in client.session.cookies:
+            value = getattr(item, "value", "")
+            if not value:
+                continue
+            domain = (getattr(item, "domain", "") or "").lstrip(".").lower()
+            if domain.endswith("qq.com"):
+                scoped[item.name] = value
+        if not scoped:
+            self.detail("预热未收到任何 qq.com 域 cookie")
+            return []
+
+        jar = dict(self.ctx.config.jar)
+        jar.update(scoped)
+        return [(f"预热后·{label}", cookie) for label, cookie in cookie_variants(jar, uin)]
 
     def _main_page(self, uin: str, cookie: str) -> Tuple[Optional[List[_Card]], str]:
         resp = self.ctx.client.post_json(
