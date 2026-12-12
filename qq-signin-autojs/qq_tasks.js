@@ -24,6 +24,12 @@
 
 "auto";
 
+/* 一开始就把控制台弹出来，出问题能直接看到日志（需要悬浮窗权限，失败不报错） */
+try {
+  console.show();
+  console.setPosition(0, 120);
+} catch (e) {}
+
 var DEBUG = false;
 
 var QQ = "com.tencent.mobileqq";
@@ -658,36 +664,74 @@ function onLevelPage() {
   return onTaskPage();
 }
 
-/** 打开 QQ，返回是否成功 */
+/** 等 QQ 到前台，等到了返回 true */
+function waitQQ(ms) {
+  var end = Date.now() + ms;
+  while (Date.now() < end) {
+    sleep(600);
+    var p = "";
+    try {
+      p = currentPackage() || "";
+    } catch (e) {}
+    if (p === QQ) {
+      L("QQ 已在前台 ✓");
+      sleep(2000);
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 打开 QQ：三条路依次试，每步都记日志 */
 function launchQQ() {
   var pkg = "";
   try {
     pkg = currentPackage() || "";
   } catch (e) {}
+  L("当前前台包名：" + (pkg ? pkg : "(读不到，无障碍可能没连)"));
+
   if (pkg === QQ) {
     L("QQ 已经在前台");
     return true;
   }
 
-  L("正在打开 QQ…");
+  // 路 1：app.launch
+  L("正在打开 QQ（路 1：app.launch）…");
   try {
-    app.launch(QQ);
+    var r1 = app.launch(QQ);
+    L("  app.launch 返回：" + r1);
   } catch (e) {
-    L("app.launch 失败：" + e);
+    L("  app.launch 抛错：" + e);
   }
+  if (waitQQ(6000)) return true;
 
-  var end = Date.now() + 15000;
-  while (Date.now() < end) {
-    sleep(800);
-    try {
-      if (currentPackage() === QQ) {
-        L("QQ 已打开 ✓");
-        sleep(2500); // 等首页渲染完
-        return true;
-      }
-    } catch (e) {}
+  // 路 2：直接发 LAUNCHER Intent（绕开 app.launch 的包名查询）
+  L("换路 2：LAUNCHER Intent…");
+  try {
+    app.startActivity({
+      action: "android.intent.action.MAIN",
+      category: "android.intent.category.LAUNCHER",
+      packageName: QQ,
+      flags: 0x10200000, // NEW_TASK | RESET_TASK_IF_NEEDED
+    });
+    L("  Intent 已发出");
+  } catch (e) {
+    L("  Intent 抛错：" + e);
   }
-  L("打开 QQ 超时（15 秒）");
+  if (waitQQ(8000)) return true;
+
+  // 路 3：shell am start（有 root 或 Shizuku 时可用）
+  L("换路 3：am start…");
+  try {
+    var r3 = shell("am start -n com.tencent.mobileqq/.activity.SplashActivity", true);
+    L("  am start: code=" + r3.code + " " + String(r3.result || "").slice(0, 120));
+  } catch (e) {
+    L("  shell 不可用：" + e);
+  }
+  if (waitQQ(8000)) return true;
+
+  L("✗ 三条路都没把 QQ 拉起来");
+  toast("打不开 QQ：请给 AutoJs 开「后台弹出界面」权限");
   return false;
 }
 
