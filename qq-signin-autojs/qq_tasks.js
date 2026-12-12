@@ -309,6 +309,7 @@ function rowLabelOf(btn) {
  *   { label, title, goNode, goWord, done, skip }
  */
 function scanTasks() {
+  if (!inQQ()) return [];
   var rows = [];
   var seen = {};
 
@@ -564,7 +565,17 @@ function pickHandler(label) {
 
 /* ─────────────────────── 返回任务页 ─────────────────────── */
 
+/** 当前是否真的在 QQ 里（AutoJs 自己的界面也有「QQ等级加速打卡」「每日任务」这类字，必须先卡包名） */
+function inQQ() {
+  var pkg = "";
+  try {
+    pkg = currentPackage() || "";
+  } catch (e) {}
+  return pkg === QQ;
+}
+
 function onTaskPage() {
+  if (!inQQ()) return false;
   return findText(["去完成", "立即完成", "每日任务", "任务中心"], 0) !== null;
 }
 
@@ -657,6 +668,7 @@ var SCHEME_CARD =
 
 /** 判断是否到了「账号信息 / 我的等级」页（任务列表就在这页往下滚） */
 function onLevelPage() {
+  if (!inQQ()) return false;
   var words = ["今日加速", "我的等级", "QQ等级加速", "每日任务", "等级加速"];
   for (var i = 0; i < words.length; i++) {
     if (textContains(words[i]).findOnce()) return true;
