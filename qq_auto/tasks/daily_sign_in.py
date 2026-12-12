@@ -32,6 +32,20 @@ from .base import (
 BASE = "https://ti.qq.com/hybrid-h5/api/json/daily_attendance/"
 PAGE = "https://ti.qq.com/signin/public/index.html?_wv=1090528161&_wwv=13"
 
+# 手Q 客户端标识（qua）。接口对缺失 qua 的请求更容易直接回 -3000，
+# 具体取值来自公开抓包记录：日签卡用 8.8.83 那版，其余卡用 8.9.25 那版。
+QUA = "V1_AND_SQ_8.9.25_3640_YYB_D"
+QUA_DAY = "V1_AND_SQ_8.8.83_2654_YYB_D"
+TANSHU = '{"app":"QQ","os":"AND","version":"8.8.83.7540","imei":""}'
+
+# 三张卡的 (名称, type, subType)。接口不需要先读列表就能直接打，
+# 抓包记录里也是直接 POST SignIn。
+BLIND_CARDS: Tuple[Tuple[str, int, Optional[int]], ...] = (
+    ("日签卡", 1, None),
+    ("晚安卡", 2, None),
+    ("收集卡", 4, 245),
+)
+
 # SignIn 返回码语义（实测）
 CODE_TEXT = {
     0: "已打卡",
@@ -141,7 +155,7 @@ class DailySignInTask(Task):
 
         uin, cookie, cards, err = self._resolve()
         if cards is None:
-            return self.result(STATUS_UNVERIFIED, f"SignInMainPage 不可用：{err}")
+            return self._run_blind(err)
         if not cards:
             return self.result(STATUS_UNVERIFIED, "SignInMainPage 未返回任何卡片，页面结构可能已变更")
 
@@ -338,19 +352,118 @@ class DailySignInTask(Task):
             return None, f"retCode={code}（{_code_text(code)}）"
         return parse_cards(resp.json), ""
 
-    def _sign(self, uin: str, cookie: str, card: _Card) -> Tuple[Optional[int], str]:
+    def _send_sign(
+        self,
+        uin: str,
+        cookie: str,
+        type_: int,
+        sub_type: Optional[int],
+        label: str,
+    ) -> Tuple[Optional[int], str]:
         resp = self.ctx.client.post_json(
             f"{BASE}SignIn?bkn={self._current_bkn()}",
-            {"uin": uin, "type": card.type, "subType": card.sub_type},
+            self._sign_body(uin, type_, sub_type),
             headers={"Referer": PAGE, "Origin": "https://ti.qq.com"},
             cookies=cookie,
-            label=f"SignIn {card.key}",
+            label=label,
         )
         if not resp.ok:
             return None, resp.error
         if not resp.is_json:
             return None, f"返回非 JSON：{resp.text[:120]}"
         return resp.business_code("retCode"), resp.brief()
+
+    def _sign_body(
+        self,
+        uin: str,
+        type_: int,
+        sub_type: Optional[int],
+    ) -> Dict[str, object]:
+        """按实测报文拼 SignIn 的请求体。
+
+        日签卡的抓包额外带 sId 与 dstu 上报体，其余卡只要 uin/type/qua。
+        """
+        if type_ == 1:
+            return {
+                "uin": uin,
+                "type": 1,
+                "sId": "",
+                "qua": QUA_DAY,
+                "mpExtend": {"tianshuAdsReq": TANSHU},
+            }
+        body: Dict[str, object] = {"uin": uin, "type": type_, "qua": QUA}
+        if sub_type is not None:
+            body["subType"] = sub_type
+        return body
+
+    def _run_blind(self, first_err: str) -> TaskResult:
+        """SignInMainPage 打不通时的最后一条路：按实测报文直接打三张卡。
+
+        SignIn 本身不要求先读卡片列表（抓包记录里就是直接 POST），所以只要
+        登录态可用，这里能直接打上；返回码会说明卡在哪一步。已经打过的卡会回
+        retCode=1，不会重复提交，所以盲打本身是安全的。
+        """
+        uins = uin_candidates(self.ctx.config.jar)
+        if not uins:
+            return self.result(STATUS_UNVERIFIED, f"SignInMainPage 不可用：{first_err}")
+
+        uin_key, uin = uins[0]
+        combos = cookie_variants(self.ctx.config.jar, uin)
+        cookie = combos[0][1] if combos else ""
+        if not cookie:
+            return self.result(STATUS_UNVERIFIED, f"SignInMainPage 不可用：{first_err}")
+
+        self.detail(f"只读接口全被拒，改用实测报文直接打卡（uin={uin}，来源 {uin_key}）")
+
+        signed: List[str] = []
+        already: List[str] = []
+        not_yet: List[str] = []
+        rejected: List[str] = []
+
+        for title, type_, sub_type in BLIND_CARDS:
+            code, brief = self._send_sign(uin, cookie, type_, sub_type, f"SignIn {title}")
+            text = _code_text(code)
+            self.detail(f"{title} -> {text}（{brief}）")
+            if code == 0:
+                signed.append(title)
+                self.ctx.attendance_cookie = cookie
+                self.ctx.attendance_uin = uin
+            elif code == 1:
+                already.append(title)
+                self.ctx.attendance_cookie = cookie
+                self.ctx.attendance_uin = uin
+            elif code == 2:
+                not_yet.append(title)
+            else:
+                rejected.append(f"{title}({text})")
+
+        parts: List[str] = []
+        if signed:
+            parts.append("已打卡：" + "、".join(signed))
+        if already:
+            parts.append("已打过：" + "、".join(already))
+        if not_yet:
+            parts.append("未到点：" + "、".join(not_yet) + "（晚安卡通常 20 点后开放）")
+        if rejected:
+            parts.append("被拒：" + "、".join(rejected))
+        text = "；".join(parts) or "未取得可判定结果"
+
+        ev = [
+            "SignInMainPage 不可用，已按实测报文直接 POST SignIn 三张卡",
+            f"首查异常：{first_err}",
+        ]
+        if signed:
+            return self.result(STATUS_OK, text, ev)
+        if already and not rejected:
+            return self.result(STATUS_ALREADY, text, ev)
+        if not_yet and not rejected and not already:
+            return self.result(STATUS_UNVERIFIED, text, ev)
+        return self.result(STATUS_UNVERIFIED, text, ev)
+
+    def _sign(self, uin: str, cookie: str, card: _Card) -> Tuple[Optional[int], str]:
+        return self._send_sign(
+            uin, cookie, card.type, card.sub_type, f"SignIn {card.key}"
+        )
 
 
 class NightCardTask(DailySignInTask):
@@ -369,7 +482,7 @@ class NightCardTask(DailySignInTask):
 
         uin, cookie, cards, err = self._resolve()
         if cards is None:
-            return self.result(STATUS_UNVERIFIED, f"SignInMainPage 不可用：{err}")
+            return self._blind_night(err)
 
         night = next((c for c in cards if c.title == "晚安卡" or (c.type == 2 and c.sub_type == 0)), None)
         if night is None:
@@ -391,3 +504,36 @@ class NightCardTask(DailySignInTask):
                 f"晚安卡还没到开放时间（当前 {hour} 点，通常 20 点后开放），本次未完成",
             )
         return self.result(STATUS_FAIL, f"晚安卡打卡被拒：{text}")
+
+    def _blind_night(self, first_err: str) -> TaskResult:
+        """只读接口打不通时的兜底：直接 POST SignIn type=2。"""
+        uins = uin_candidates(self.ctx.config.jar)
+        if not uins:
+            return self.result(STATUS_UNVERIFIED, f"SignInMainPage 不可用：{first_err}")
+
+        uin = uins[0][1]
+        combos = cookie_variants(self.ctx.config.jar, uin)
+        cookie = combos[0][1] if combos else ""
+        if not cookie:
+            return self.result(STATUS_UNVERIFIED, f"SignInMainPage 不可用：{first_err}")
+
+        code, brief = self._send_sign(uin, cookie, 2, None, "SignIn 晚安卡")
+        text = _code_text(code)
+        self.detail(f"晚安卡（盲打）-> {text}（{brief}）")
+        ev = [
+            "SignInMainPage 不可用，已按实测报文直接 POST SignIn type=2",
+            f"首查异常：{first_err}",
+        ]
+
+        if code == 0:
+            return self.result(STATUS_OK, f"晚安卡已打卡（{text}）", ev)
+        if code == 1:
+            return self.result(STATUS_ALREADY, "晚安卡今天已打过", ev)
+        if code == 2:
+            hour = _dt.datetime.now().hour
+            return self.result(
+                STATUS_UNVERIFIED,
+                f"晚安卡还没到开放时间（当前 {hour} 点，通常 20 点后开放），本次未完成",
+                ev,
+            )
+        return self.result(STATUS_UNVERIFIED, f"晚安卡打卡被拒：{text}", ev)
