@@ -76,6 +76,31 @@ def guess_uin(jar: Dict[str, str]) -> Optional[str]:
     return None
 
 
+def uin_candidates(jar: Dict[str, str]) -> List[Tuple[str, str]]:
+    """列出 cookie 里所有可能被服务端认可的 uin，附来源标注。
+
+    `p_uin=o0357175635` 这种格式里 `o0` 是补齐位，真实号是 `357175635`；
+    但也见过服务端就认原样长度的情况，所以两种都排进候选，由接口裁决。
+    """
+    ordered: List[Tuple[str, str]] = []
+    seen: set = set()
+
+    for key in _UIN_KEYS:
+        uin = _strip_uin(jar.get(key, ""))
+        if uin and uin not in seen:
+            seen.add(uin)
+            ordered.append((key, uin))
+
+    for key in _UIN_KEYS:
+        raw = re.sub(r"\D", "", jar.get(key, ""))
+        if len(raw) < 5 or raw in seen:
+            continue
+        seen.add(raw)
+        ordered.append((f"{key}(原样)", raw))
+
+    return ordered
+
+
 def _pick_pskey(jar: Dict[str, str]) -> Optional[str]:
     """取可用于 ti.qq.com 的 pskey。
 

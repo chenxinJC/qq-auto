@@ -19,7 +19,7 @@ from __future__ import annotations
 import datetime as _dt
 from typing import Dict, List, Optional, Tuple
 
-from ..config import ATTENDANCE_BKN, calc_bkn, cookie_variants
+from ..config import ATTENDANCE_BKN, calc_bkn, cookie_variants, uin_candidates
 from .base import (
     STATUS_ALREADY,
     STATUS_FAIL,
@@ -139,8 +139,7 @@ class DailySignInTask(Task):
         if blocked:
             return blocked
 
-        uin = self.ctx.config.uin or ""
-        cookie, cards, err = self._resolve(uin)
+        uin, cookie, cards, err = self._resolve()
         if cards is None:
             return self.result(STATUS_UNVERIFIED, f"SignInMainPage 不可用：{err}")
         if not cards:
@@ -213,34 +212,42 @@ class DailySignInTask(Task):
         return self.result(STATUS_UNVERIFIED, "；".join(detail_parts) or "未取得可判定结果", ev)
 
     # ---------------------------------------------------------------- 内部请求
-    def _resolve(self, uin: str) -> Tuple[str, Optional[List[_Card]], str]:
-        """找出一套被服务端接受的登录态组合，成功后缓存给同轮其它卡复用。
+    def _resolve(self) -> Tuple[str, str, Optional[List[_Card]], str]:
+        """找出一套被服务端接受的 (uin, cookie)，成功后缓存给同轮其它卡复用。
 
         ti.qq.com 的票据与 QQ 空间不通用，直接拿空间 cookie 打接口会回
-        ret:-3000（登录态不被接受）。所以先把手上的组合交给只读的
-        SignInMainPage 裁决；全被拒时再像浏览器那样打开一次打卡页，让服务端
-        下发属于 ti.qq.com 的 skey，然后用新票据重试一轮。
+        ret:-3000（登录态不被接受）。所以先把手上所有能当 uin 用的值、
+        cookie 组合、bkn 候选全交给只读的 SignInMainPage 裁决；全被拒时再像
+        浏览器那样打开一次打卡页，让服务端下发属于 ti.qq.com 的 skey，然后用
+        新票据重试一轮。
         """
         ctx = self.ctx
-        if ctx.attendance_cookie:
-            cards, err = self._main_page(uin, ctx.attendance_cookie)
-            return ctx.attendance_cookie, cards, err
+        if ctx.attendance_cookie and ctx.attendance_uin:
+            cards, err = self._main_page(ctx.attendance_uin, ctx.attendance_cookie)
+            return ctx.attendance_uin, ctx.attendance_cookie, cards, err
+
+        uins = uin_candidates(ctx.config.jar)
+        if not uins:
+            return "", "", None, "cookie 里没有可用的 uin"
+
+        self.detail("uin 候选：" + "、".join(f"{k}={v}" for k, v in uins))
 
         failures: List[str] = []
-        base = cookie_variants(ctx.config.jar, uin)
-        for label, cookie in base:
-            cards = self._attempt(uin, label, cookie, failures)
-            if cards is not None:
-                return cookie, cards, ""
-
-        harvested = self._harvest(uin, base[0][1] if base else "")
-        if harvested:
-            self.detail(f"预热打卡页后得到 {len(harvested)} 套新票据组合，重试")
-            for label, cookie in harvested:
-                cards = self._attempt(uin, label, cookie, failures)
+        for uin_key, uin in uins:
+            base = cookie_variants(ctx.config.jar, uin)
+            for label, cookie in base:
+                cards = self._attempt(uin, f"{uin_key}/{label}", cookie, failures)
                 if cards is not None:
-                    return cookie, cards, ""
-        return "", None, "；".join(failures)
+                    return uin, cookie, cards, ""
+
+            harvested = self._harvest(uin, base[0][1] if base else "")
+            if harvested:
+                self.detail(f"uin={uin} 预热打卡页后得到 {len(harvested)} 套新票据组合，重试")
+                for label, cookie in harvested:
+                    cards = self._attempt(uin, f"{uin_key}/{label}", cookie, failures)
+                    if cards is not None:
+                        return uin, cookie, cards, ""
+        return "", "", None, "；".join(failures)
 
     def _attempt(
         self,
@@ -255,6 +262,7 @@ class DailySignInTask(Task):
                 self.detail(f"登录态组合「{label}」被接受（bkn={bkn}）")
                 self.ctx.attendance_cookie = cookie
                 self.ctx.attendance_bkn = bkn
+                self.ctx.attendance_uin = uin
                 return cards
             failures.append(f"{label}/bkn={bkn}→{err}")
             self.detail(f"组合「{label}」bkn={bkn} 被拒：{err}")
@@ -357,8 +365,7 @@ class NightCardTask(DailySignInTask):
         if blocked:
             return blocked
 
-        uin = self.ctx.config.uin or ""
-        cookie, cards, err = self._resolve(uin)
+        uin, cookie, cards, err = self._resolve()
         if cards is None:
             return self.result(STATUS_UNVERIFIED, f"SignInMainPage 不可用：{err}")
 

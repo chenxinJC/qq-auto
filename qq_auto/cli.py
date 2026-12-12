@@ -11,7 +11,7 @@ from typing import List, Optional
 from . import __version__
 from .catalog import CATALOG
 from .client import Client
-from .config import Config, cookie_variants
+from .config import Config, cookie_variants, uin_candidates
 from .reporter import (
     Summary,
     print_console,
@@ -89,38 +89,43 @@ def run_diagnose(config: Config, client: Client) -> int:
 
     # 只读探测：SignInMainPage 不产生打卡，可以安全地把登录态组合逐个试一遍
     from .tasks.daily_sign_in import BASE, _bkn_candidates, parse_cards
-    print("\n[打卡主接口] 逐个尝试登录态组合（只读）")
-    variants = cookie_variants(config.jar, config.uin)
+    print("\n[打卡主接口] 逐个尝试 uin / 登录态 / bkn 组合（只读）")
+    uins = uin_candidates(config.jar)
+    print("  uin 候选：" + "、".join(f"{k}={v}" for k, v in uins))
     winner = ""
-    for label, cookie in variants:
-        for bkn in _bkn_candidates(cookie):
-            resp = client.post_json(
-                f"{BASE}SignInMainPage?bkn={bkn}",
-                {"uin": config.uin},
-                headers={
-                    "Referer": "https://ti.qq.com/signin/public/index.html?_wv=1090528161&_wwv=13",
-                    "Origin": "https://ti.qq.com",
-                },
-                cookies=cookie,
-                label=f"SignInMainPage({label},bkn={bkn})",
-            )
-            if not resp.ok:
-                print(f"  ✗ {label} bkn={bkn}: 网络失败 {resp.error}")
-                continue
-            if not resp.is_json:
-                print(f"  ✗ {label} bkn={bkn}: HTTP {resp.status} 非 JSON {resp.text[:80]}")
-                continue
-            code = resp.business_code("retCode")
-            top = resp.business_code("ret")
-            if code == 0:
-                cards = parse_cards(resp.json)
-                print(f"  ✓ {label} bkn={bkn}: retCode=0，卡片 {len(cards)} 张")
-                for card in cards:
-                    state = "已打" if card.done else "未打"
-                    print(f"      - {card.title}({card.key}) {state}")
-                winner = cookie
+    for uin_key, uin in uins:
+        for label, cookie in cookie_variants(config.jar, uin):
+            for bkn in _bkn_candidates(cookie):
+                tag = f"{uin_key}/{label}/bkn={bkn}"
+                resp = client.post_json(
+                    f"{BASE}SignInMainPage?bkn={bkn}",
+                    {"uin": uin},
+                    headers={
+                        "Referer": "https://ti.qq.com/signin/public/index.html?_wv=1090528161&_wwv=13",
+                        "Origin": "https://ti.qq.com",
+                    },
+                    cookies=cookie,
+                    label=f"SignInMainPage({tag})",
+                )
+                if not resp.ok:
+                    print(f"  ✗ {tag}: 网络失败 {resp.error}")
+                    continue
+                if not resp.is_json:
+                    print(f"  ✗ {tag}: HTTP {resp.status} 非 JSON {resp.text[:80]}")
+                    continue
+                code = resp.business_code("retCode")
+                top = resp.business_code("ret")
+                if code == 0:
+                    cards = parse_cards(resp.json)
+                    print(f"  ✓ {tag}: retCode=0，卡片 {len(cards)} 张")
+                    for card in cards:
+                        state = "已打" if card.done else "未打"
+                        print(f"      - {card.title}({card.key}) {state}")
+                    winner = cookie
+                    break
+                print(f"  ✗ {tag}: ret={top} retCode={code}")
+            if winner:
                 break
-            print(f"  ✗ {label} bkn={bkn}: ret={top} retCode={code}")
         if winner:
             break
 
