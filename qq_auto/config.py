@@ -16,7 +16,7 @@ import dataclasses
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 # ti.qq.com 打卡页自带的固定 g_tk（bkn），直接复用，无需自行计算
 ATTENDANCE_BKN = "238667809"
@@ -89,7 +89,7 @@ def _pick_pskey(jar: Dict[str, str]) -> Optional[str]:
 
 
 def build_attendance_cookie(jar: Dict[str, str], uin: str) -> str:
-    """构造 ti.qq.com 打卡用的 Cookie。
+    """构造 ti.qq.com 打卡用的 Cookie（默认组合）。
 
     除了保留原始字段，还把 pskey 同时写入 skey 与 p_skey ——
     这是已经被验证过能拿到 SignInMainPage retCode:0 的写法。
@@ -101,6 +101,49 @@ def build_attendance_cookie(jar: Dict[str, str], uin: str) -> str:
         merged["skey"] = pskey
         merged["p_skey"] = pskey
     return "; ".join(f"{k}={v}" for k, v in merged.items() if v)
+
+
+def cookie_variants(jar: Dict[str, str], uin: str) -> List[Tuple[str, str]]:
+    """打卡接口的 Cookie 候选组合，按可信度排序、自动去重。
+
+    `p_skey` 在 .qq.com 下是**每个子域各一份**：ti.qq.com 的 p_skey 与
+    user.qzone.qq.com 的 p_skey 同名不同值。用户从浏览器复制 cookie 时
+    很容易拿到空间那一份，服务端就会回 ret:-3000（登录态不被接受）。
+    与其猜，不如把几种组合都交给服务端裁决 —— 反正是只读查询接口。
+    """
+    merged = dict(jar)
+    merged["uin"] = f"o{uin}"
+    skey = jar.get("skey", "")
+    pskey = jar.get("p_skey", "")
+
+    def dump(data: Dict[str, str]) -> str:
+        return "; ".join(f"{k}={v}" for k, v in data.items() if v)
+
+    candidates: List[Tuple[str, str]] = []
+    seen = set()
+
+    def add(label: str, data: Dict[str, str]) -> None:
+        text = dump(data)
+        if text in seen:
+            return
+        seen.add(text)
+        candidates.append((label, text))
+
+    if pskey:
+        data = dict(merged)
+        data["skey"] = pskey
+        data["p_skey"] = pskey
+        add("p_skey 同时写入 skey", data)
+    if skey:
+        data = dict(merged)
+        data["skey"] = skey
+        data["p_skey"] = skey
+        add("skey 同时写入 p_skey", data)
+    if skey and pskey and skey != pskey:
+        add("各自保留原值", merged)
+    if not candidates:
+        add("只有 uin（缺少票据）", merged)
+    return candidates
 
 
 def mask(value: str, keep: int = 4) -> str:

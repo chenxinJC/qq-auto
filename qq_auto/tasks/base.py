@@ -72,6 +72,8 @@ class TaskResult:
 class Context:
     config: Config
     client: Client
+    # 探测出来的、被服务端接受的那套打卡 Cookie（跨任务复用，避免重复试探）
+    attendance_cookie: Optional[str] = None
 
     def log(self, message: str = "") -> None:
         print(message, flush=True)

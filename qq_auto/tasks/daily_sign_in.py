@@ -19,7 +19,7 @@ from __future__ import annotations
 import datetime as _dt
 from typing import List, Optional, Tuple
 
-from ..config import ATTENDANCE_BKN, build_attendance_cookie
+from ..config import ATTENDANCE_BKN, cookie_variants
 from .base import (
     STATUS_ALREADY,
     STATUS_FAIL,
@@ -118,9 +118,7 @@ class DailySignInTask(Task):
             return blocked
 
         uin = self.ctx.config.uin or ""
-        cookie = build_attendance_cookie(self.ctx.config.jar, uin)
-
-        cards, err = self._main_page(uin, cookie)
+        cookie, cards, err = self._resolve(uin)
         if cards is None:
             return self.result(STATUS_UNVERIFIED, f"SignInMainPage 不可用：{err}")
         if not cards:
@@ -193,6 +191,32 @@ class DailySignInTask(Task):
         return self.result(STATUS_UNVERIFIED, "；".join(detail_parts) or "未取得可判定结果", ev)
 
     # ---------------------------------------------------------------- 内部请求
+    def _resolve(self, uin: str) -> Tuple[str, Optional[List[_Card]], str]:
+        """找出一套被服务端接受的登录态组合，成功后缓存给同轮其它卡复用。
+
+        p_skey 是按子域隔离的：ti.qq.com 与 user.qzone.qq.com 各有一份，
+        从浏览器复制时很容易拿到空间那份，服务端就回 ret:-3000（登录态不被接受）。
+        与其猜，不如把几种组合依次交给服务端裁决 —— SignInMainPage 是只读查询。
+        """
+        ctx = self.ctx
+        if ctx.attendance_cookie:
+            cards, err = self._main_page(uin, ctx.attendance_cookie)
+            return ctx.attendance_cookie, cards, err
+
+        failures: List[str] = []
+        for label, cookie in cookie_variants(ctx.config.jar, uin):
+            cards, err = self._main_page(uin, cookie)
+            if cards is not None:
+                if failures:
+                    self.detail(f"登录态组合「{label}」被接受，前 {len(failures)} 种被拒")
+                else:
+                    self.detail(f"登录态组合「{label}」被接受")
+                ctx.attendance_cookie = cookie
+                return cookie, cards, ""
+            failures.append(f"{label}→{err}")
+            self.detail(f"组合「{label}」被拒：{err}")
+        return "", None, "；".join(failures)
+
     def _main_page(self, uin: str, cookie: str) -> Tuple[Optional[List[_Card]], str]:
         resp = self.ctx.client.post_json(
             f"{BASE}SignInMainPage?bkn={ATTENDANCE_BKN}",
@@ -210,9 +234,13 @@ class DailySignInTask(Task):
 
         top = resp.business_code("ret")
         code = resp.business_code("retCode")
+        if code is None:
+            if top is not None:
+                # ret=-3000 在这条接口上表示登录态不被接受
+                return None, f"ret={top}（登录态未被接受，pskey 可能取自别的子域）"
+            return None, f"无 retCode：{resp.text[:120]}"
         if code != 0:
-            # -1 通常意味着 cookies 里的 skey/p_skey 与该域名不匹配
-            return None, f"retCode={code}（{_code_text(code)}）top ret={top}"
+            return None, f"retCode={code}（{_code_text(code)}）"
         return parse_cards(resp.json), ""
 
     def _sign(self, uin: str, cookie: str, card: _Card) -> Tuple[Optional[int], str]:
@@ -245,8 +273,7 @@ class NightCardTask(DailySignInTask):
             return blocked
 
         uin = self.ctx.config.uin or ""
-        cookie = build_attendance_cookie(self.ctx.config.jar, uin)
-        cards, err = self._main_page(uin, cookie)
+        cookie, cards, err = self._resolve(uin)
         if cards is None:
             return self.result(STATUS_UNVERIFIED, f"SignInMainPage 不可用：{err}")
 

@@ -11,7 +11,7 @@ from typing import List, Optional
 from . import __version__
 from .catalog import CATALOG
 from .client import Client
-from .config import Config, build_attendance_cookie
+from .config import Config, cookie_variants
 from .reporter import (
     Summary,
     print_console,
@@ -78,11 +78,8 @@ def run_diagnose(config: Config, client: Client) -> int:
         print("  期望格式：uin=o0123456789; skey=...; p_skey=...")
         return 1
 
-    cookie = build_attendance_cookie(config.jar, config.uin)
     print(f"· uin        : {config.uin}")
-    print("· 打卡 Cookie 字段: " + ", ".join(
-        part.split("=")[0] for part in cookie.split("; ") if "=" in part
-    ))
+    print(f"· Cookie 字段: {len(config.jar)} 个")
 
     ctx = Context(config=config, client=client)
 
@@ -90,23 +87,39 @@ def run_diagnose(config: Config, client: Client) -> int:
     info = LevelInfoTask(ctx).run()
     print(f"\n[等级页]   {info.icon} {info.text} — {info.detail}")
 
-    # 只读探测打卡主接口：SignInMainPage 不产生打卡，可以安全调用
+    # 只读探测：SignInMainPage 不产生打卡，可以安全地把登录态组合逐个试一遍
     from .tasks.daily_sign_in import BASE, ATTENDANCE_BKN, parse_cards
-    resp = client.post_json(
-        f"{BASE}SignInMainPage?bkn={ATTENDANCE_BKN}",
-        {"uin": config.uin},
-        headers={"Referer": "https://ti.qq.com/signin/public/index.html", "Origin": "https://ti.qq.com"},
-        cookies=cookie,
-        label="SignInMainPage(只读)",
-    )
-    print(f"\n[打卡主接口] {resp.brief()}")
-    if resp.ok and resp.is_json:
-        cards = parse_cards(resp.json)
+    print("\n[打卡主接口] 逐个尝试登录态组合（只读）")
+    variants = cookie_variants(config.jar, config.uin)
+    winner = ""
+    for label, cookie in variants:
+        resp = client.post_json(
+            f"{BASE}SignInMainPage?bkn={ATTENDANCE_BKN}",
+            {"uin": config.uin},
+            headers={
+                "Referer": "https://ti.qq.com/signin/public/index.html?_wv=1090528161&_wwv=13",
+                "Origin": "https://ti.qq.com",
+            },
+            cookies=cookie,
+            label=f"SignInMainPage({label})",
+        )
+        if not resp.ok:
+            print(f"  ✗ {label}: 网络失败 {resp.error}")
+            continue
+        if not resp.is_json:
+            print(f"  ✗ {label}: HTTP {resp.status} 非 JSON {resp.text[:80]}")
+            continue
         code = resp.business_code("retCode")
-        print(f"  retCode={code}，卡片 {len(cards)} 张")
-        for card in cards:
-            state = "已打" if card.done else "未打"
-            print(f"    - {card.title}({card.key}) {state}")
+        top = resp.business_code("ret")
+        if code == 0:
+            cards = parse_cards(resp.json)
+            print(f"  ✓ {label}: retCode=0，卡片 {len(cards)} 张")
+            for card in cards:
+                state = "已打" if card.done else "未打"
+                print(f"      - {card.title}({card.key}) {state}")
+            winner = cookie
+            break
+        print(f"  ✗ {label}: ret={top} retCode={code}")
 
     print("\n" + "-" * 62)
     print("请求明细（脱敏）：")
@@ -114,14 +127,15 @@ def run_diagnose(config: Config, client: Client) -> int:
         print(line)
     print("-" * 62)
 
-    if resp.ok and resp.is_json and resp.business_code("retCode") == 0:
-        print("结论：Cookie 可用，打卡通道正常。")
+    if winner:
+        print("结论：Cookie 可用，打卡通道正常（上面打勾的那套组合会被主流程自动采用）。")
         return 0
 
-    print("结论：打卡通道未打通。按顺序排查：")
-    print("  1) QQ_COOKIE 里没有 ti.qq.com 域的 p_skey（从 m.qzone.qq.com 复制 p_skey 也可用）")
-    print("  2) Cookie 已过期 —— 重新登录 QQ 空间后复制")
-    print("  3) 该账号未开通等级加速，或活动临时维护")
+    print("结论：打卡通道未打通，所有组合都被服务端拒绝。按顺序排查：")
+    print("  1) Cookie 必须来自 ti.qq.com 域（不是 user.qzone.qq.com）")
+    print("     打开 https://ti.qq.com/signin/public/index.html 后再复制")
+    print("  2) 该 Cookie 已过期 —— 在 App 里重新打开一次「我的-等级」页，再复制")
+    print("  3) 缺少 p_skey —— 至少要有 uin / skey / p_skey 三项")
     return 1
 
 

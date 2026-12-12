@@ -192,10 +192,18 @@ class QzoneFeedTask(Task):
 
         if not resp.ok:
             return self.result(STATUS_UNVERIFIED, f"请求失败：{resp.error}")
-        if resp.status != 200 or not resp.is_json:
+        if resp.status != 200:
             return self.result(
                 STATUS_UNVERIFIED,
                 f"接口不可用：HTTP {resp.status}，{resp.text[:140]}",
+            )
+        # feeds3_html_more 返回的是 JS 对象字面量（键不带引号），不是严格 JSON，
+        # requests 的 .json() 必然失败，所以这里按文本判定业务码。
+        compact = (resp.text or "").replace(" ", "")
+        if '"code":0' not in compact:
+            return self.result(
+                STATUS_UNVERIFIED,
+                f"接口返回异常：{(resp.text or '')[:140]}",
             )
 
         text = resp.text
