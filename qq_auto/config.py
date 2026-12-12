@@ -146,6 +146,21 @@ def cookie_variants(jar: Dict[str, str], uin: str) -> List[Tuple[str, str]]:
     return candidates
 
 
+def calc_bkn(skey: str) -> str:
+    """由 skey 推算 g_tk / bkn：djb2 变体，结果取低 31 位。
+
+    接口 URL 上的 `bkn` 不是全局常量，而是随 skey 变化的派生值。参考实现里
+    写死的那个数字只对当时那个账号成立；换账号沿用旧值，服务端会用
+    `ret:-3000` 直接拒绝。
+    """
+    if not skey:
+        return ""
+    hashed = 5381
+    for char in skey:
+        hashed += (hashed << 5) + ord(char)
+    return str(hashed & 0x7FFFFFFF)
+
+
 def mask(value: str, keep: int = 4) -> str:
     """日志脱敏：只留长度与首尾，避免票据泄漏到 Actions 日志。"""
     if not value:

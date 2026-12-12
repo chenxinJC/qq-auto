@@ -19,7 +19,7 @@ from __future__ import annotations
 import datetime as _dt
 from typing import Dict, List, Optional, Tuple
 
-from ..config import ATTENDANCE_BKN, cookie_variants
+from ..config import ATTENDANCE_BKN, calc_bkn, cookie_variants
 from .base import (
     STATUS_ALREADY,
     STATUS_FAIL,
@@ -103,6 +103,28 @@ def parse_cards(payload: object) -> List[_Card]:
             title = str(cover["title"])
         cards.append(_Card(type_, sub_type, result, title))
     return cards
+
+
+def _bkn_candidates(cookie: str) -> List[str]:
+    """接口 URL 上的 bkn 必须与 cookie 里的 skey 匹配。
+
+    先试按 skey / p_skey 推算出来的值，最后兜底参考实现里的常量，
+    由服务端裁决哪一个是它认的。
+    """
+    fields: Dict[str, str] = {}
+    for part in cookie.split("; "):
+        if "=" in part:
+            key, value = part.split("=", 1)
+            fields[key] = value
+
+    ordered: List[str] = []
+    for field in ("skey", "p_skey"):
+        computed = calc_bkn(fields.get(field, ""))
+        if computed and computed not in ordered:
+            ordered.append(computed)
+    if ATTENDANCE_BKN not in ordered:
+        ordered.append(ATTENDANCE_BKN)
+    return ordered
 
 
 class DailySignInTask(Task):
@@ -227,14 +249,19 @@ class DailySignInTask(Task):
         cookie: str,
         failures: List[str],
     ) -> Optional[List[_Card]]:
-        cards, err = self._main_page(uin, cookie)
-        if cards is None:
-            failures.append(f"{label}→{err}")
-            self.detail(f"组合「{label}」被拒：{err}")
-            return None
-        self.detail(f"登录态组合「{label}」被接受")
-        self.ctx.attendance_cookie = cookie
-        return cards
+        for bkn in _bkn_candidates(cookie):
+            cards, err = self._main_page(uin, cookie, bkn)
+            if cards is not None:
+                self.detail(f"登录态组合「{label}」被接受（bkn={bkn}）")
+                self.ctx.attendance_cookie = cookie
+                self.ctx.attendance_bkn = bkn
+                return cards
+            failures.append(f"{label}/bkn={bkn}→{err}")
+            self.detail(f"组合「{label}」bkn={bkn} 被拒：{err}")
+        return None
+
+    def _current_bkn(self) -> str:
+        return self.ctx.attendance_bkn or ATTENDANCE_BKN
 
     def _harvest(self, uin: str, base_cookie: str) -> List[Tuple[str, str]]:
         """打开一次打卡页，把服务端下发的 qq.com 域票据收进来。
@@ -270,9 +297,14 @@ class DailySignInTask(Task):
         jar.update(scoped)
         return [(f"预热后·{label}", cookie) for label, cookie in cookie_variants(jar, uin)]
 
-    def _main_page(self, uin: str, cookie: str) -> Tuple[Optional[List[_Card]], str]:
+    def _main_page(
+        self,
+        uin: str,
+        cookie: str,
+        bkn: Optional[str] = None,
+    ) -> Tuple[Optional[List[_Card]], str]:
         resp = self.ctx.client.post_json(
-            f"{BASE}SignInMainPage?bkn={ATTENDANCE_BKN}",
+            f"{BASE}SignInMainPage?bkn={bkn or self._current_bkn()}",
             {"uin": uin},
             headers={"Referer": PAGE, "Origin": "https://ti.qq.com"},
             cookies=cookie,
@@ -298,7 +330,7 @@ class DailySignInTask(Task):
 
     def _sign(self, uin: str, cookie: str, card: _Card) -> Tuple[Optional[int], str]:
         resp = self.ctx.client.post_json(
-            f"{BASE}SignIn?bkn={ATTENDANCE_BKN}",
+            f"{BASE}SignIn?bkn={self._current_bkn()}",
             {"uin": uin, "type": card.type, "subType": card.sub_type},
             headers={"Referer": PAGE, "Origin": "https://ti.qq.com"},
             cookies=cookie,

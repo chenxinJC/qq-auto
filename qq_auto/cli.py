@@ -88,38 +88,41 @@ def run_diagnose(config: Config, client: Client) -> int:
     print(f"\n[等级页]   {info.icon} {info.text} — {info.detail}")
 
     # 只读探测：SignInMainPage 不产生打卡，可以安全地把登录态组合逐个试一遍
-    from .tasks.daily_sign_in import BASE, ATTENDANCE_BKN, parse_cards
+    from .tasks.daily_sign_in import BASE, _bkn_candidates, parse_cards
     print("\n[打卡主接口] 逐个尝试登录态组合（只读）")
     variants = cookie_variants(config.jar, config.uin)
     winner = ""
     for label, cookie in variants:
-        resp = client.post_json(
-            f"{BASE}SignInMainPage?bkn={ATTENDANCE_BKN}",
-            {"uin": config.uin},
-            headers={
-                "Referer": "https://ti.qq.com/signin/public/index.html?_wv=1090528161&_wwv=13",
-                "Origin": "https://ti.qq.com",
-            },
-            cookies=cookie,
-            label=f"SignInMainPage({label})",
-        )
-        if not resp.ok:
-            print(f"  ✗ {label}: 网络失败 {resp.error}")
-            continue
-        if not resp.is_json:
-            print(f"  ✗ {label}: HTTP {resp.status} 非 JSON {resp.text[:80]}")
-            continue
-        code = resp.business_code("retCode")
-        top = resp.business_code("ret")
-        if code == 0:
-            cards = parse_cards(resp.json)
-            print(f"  ✓ {label}: retCode=0，卡片 {len(cards)} 张")
-            for card in cards:
-                state = "已打" if card.done else "未打"
-                print(f"      - {card.title}({card.key}) {state}")
-            winner = cookie
+        for bkn in _bkn_candidates(cookie):
+            resp = client.post_json(
+                f"{BASE}SignInMainPage?bkn={bkn}",
+                {"uin": config.uin},
+                headers={
+                    "Referer": "https://ti.qq.com/signin/public/index.html?_wv=1090528161&_wwv=13",
+                    "Origin": "https://ti.qq.com",
+                },
+                cookies=cookie,
+                label=f"SignInMainPage({label},bkn={bkn})",
+            )
+            if not resp.ok:
+                print(f"  ✗ {label} bkn={bkn}: 网络失败 {resp.error}")
+                continue
+            if not resp.is_json:
+                print(f"  ✗ {label} bkn={bkn}: HTTP {resp.status} 非 JSON {resp.text[:80]}")
+                continue
+            code = resp.business_code("retCode")
+            top = resp.business_code("ret")
+            if code == 0:
+                cards = parse_cards(resp.json)
+                print(f"  ✓ {label} bkn={bkn}: retCode=0，卡片 {len(cards)} 张")
+                for card in cards:
+                    state = "已打" if card.done else "未打"
+                    print(f"      - {card.title}({card.key}) {state}")
+                winner = cookie
+                break
+            print(f"  ✗ {label} bkn={bkn}: ret={top} retCode={code}")
+        if winner:
             break
-        print(f"  ✗ {label}: ret={top} retCode={code}")
 
     print("\n" + "-" * 62)
     print("请求明细（脱敏）：")
