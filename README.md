@@ -1,139 +1,207 @@
-# QQ 每日自动任务 - 等级加速
+# qq-auto
 
-基于 GitHub Actions 的 QQ 每日自动任务，每天定时执行等级加速、签到等操作，助力 QQ 等级升级。
+QQ 等级加速的每日任务自动化，跑在 GitHub Actions 上。
 
-## ✨ 功能
+> **先说结论**：QQ 等级页的 24 项加速任务里，只有一部分能靠 HTTP 接口完成，
+> 其余需要在 QQ 客户端里点按钮、看广告视频、玩小游戏。本项目的做法是
+> **能做的一律做完，做不到的如实标出来** —— 不会再出现「Actions 显示全绿、实际一个都没做」的情况。
 
-| 功能 | 说明 |
-|------|------|
-| 📊 等级查询 | 查询当前等级、加速天数、好友排名 |
-| ⏰ 登录加速 | 每日登录获取基础活跃天数 |
-| 🎵 QQ音乐听歌 | 模拟QQ音乐听歌1小时，获取加速天数 |
-| 🎮 QQ手游加速 | 模拟手游登录，获取加速天数 |
-| 💎 会员签到 | QQ会员每日签到领成长值 |
-| 🌟 空间签到 | QQ空间每日签到 |
-| 📨 推送通知 | 支持Server酱/PushPlus/Telegram推送结果 |
+---
 
-## 🚀 快速部署
+## 为什么旧版一个任务都没完成
 
-### 1. Fork 或导入此仓库到你的 GitHub
+旧实现里有 5 个接口是凭空写出来的，而且每个任务函数最后都无条件 `return True`：
 
-### 2. 获取 QQ Cookie
+| 旧代码里的接口 | 实际情况 |
+| --- | --- |
+| `ti.qq.com/qqlevel/reportOnlineTime` | 不存在 |
+| `proxy.vac.qq.com/cgi-bin/srfentry.fcgi?cmd=sign&acttype=2` | 不存在 |
+| `mobile.qzone.qq.com/fcgi-bin/fcg_addsign` | 早已废弃 |
+| `game.qq.com/comm-htdocs/mrqz/mrqz_gameLogin.shtml` | 是网页，不是接口 |
+| QQ 音乐 `music.recommend.RecommendFeed` | 把模块名当签到接口用了 |
 
-1. 电脑浏览器打开 [m.qzone.com](https://m.qzone.com) 并登录
-2. 按 `F12` 打开开发者工具 → **Application** → **Cookies**
-3. 找到以下关键 Cookie 值：
-   - `skey` — 主鉴权令牌（**必需**）
-   - `p_skey` — Qzone 鉴权令牌（空间签到需要）
-   - `uin` — QQ 号标识
-   - 其他 cookie 也可以一起复制
+请求全部失败也没关系 —— 日志照样打印「✅ 完成」，因为代码里没有任何一处检查返回值。
+所以 Actions 永远是绿的，等级加速一个都没涨。
 
-**推荐方式**：在开发者工具 → **Network** 中随便点击一个请求，找到 Request Headers 中的 `Cookie:` 字段，**完整复制整个 Cookie 字符串**。
+---
 
-> ⚠️ Cookie 中必须包含 `skey`，否则脚本无法运行。如果需要 QQ 空间签到，还需包含 `p_skey`。
+## 现在怎么做的
 
-### 3. 配置 GitHub Secrets
+### 唯一经过实证的接口：三张卡每日打卡
 
-在你的 GitHub 仓库 → **Settings** → **Secrets and variables** → **Actions** 中添加：
+接口来自 [ZakoAlice/QQSignAuto](https://github.com/ZakoAlice/QQSignAuto) —— 一个在 QQ 9.2.65 上
+逐帧抓包、并在真机连续 21 天打卡成功的 LLSPosed 模块。它的结论是：
 
-#### 必需配置
+```
+POST https://ti.qq.com/hybrid-h5/api/json/daily_attendance/SignInMainPage?bkn=238667809
+     {"uin":"<uin>"}
+  -> data.vecSignInfo.value[] 每项 {type, subType, signInResult, signInCover.title}
+     signInResult == 0 表示还没打
 
-| Secret 名 | 说明 |
-|-----------|------|
-| `QQ_COOKIE` | QQ 登录的完整 Cookie 字符串（从浏览器复制） |
-
-#### 可选配置
-
-| Secret 名 | 默认值 | 说明 |
-|-----------|--------|------|
-| `ENABLE_QQ_MUSIC` | true | 是否启用QQ音乐听歌加速 |
-| `ENABLE_QQ_GAME` | true | 是否启用QQ手游加速 |
-| `PUSH_KEY` | 空 | 推送通知密钥 |
-| `PUSH_TYPE` | 空 | 推送类型：`serverchan` / `pushplus` / `telegram` |
-
-### 4. 手动测试
-
-1. 进入仓库 → **Actions** → **QQ Daily Task**
-2. 点击 **Run workflow** → **Run workflow**
-3. 查看运行日志确认是否成功
-
-### 5. 自动执行
-
-配置完成后，每天北京时间 **07:00** 自动执行。如需修改时间，编辑 `.github/workflows/qq.yml` 中的 cron 表达式：
-
-```yaml
-schedule:
-  - cron: '0 23 * * *'  # UTC 23:00 = 北京时间 07:00
+POST https://ti.qq.com/hybrid-h5/api/json/daily_attendance/SignIn?bkn=238667809
+     {"uin":"<uin>","type":N,"subType":M}
+  -> retCode 0=已打卡 / 1=今天已打过 / 2=还没到点 / -1=登录态被拒
 ```
 
-常用时间对照：
+三个关键点（都是踩过坑才确认的）：
 
-| 北京时间 | cron 表达式 |
-|---------|------------|
-| 06:00 | `0 22 * * *` |
-| 07:00 | `0 23 * * *` |
-| 08:00 | `0 0 * * *` |
-| 12:00 | `0 4 * * *` |
+1. `getSkey()` / `getRealSkey()` 返回的字面量 `"MMMMM"` 是诱饵，拿它算 `bkn` 必被拒；
+2. 能用的是**按域给�� pskey**：44 字符的 `ti.qq.com` pskey，**同时塞进 `skey` 和 `p_skey`**；
+3. `bkn` 用页面自带的固定值 `238667809` 就行，不需要自己算 `g_tk`。
 
-## 📨 推送通知配置
+`retCode=2` 不是失败，是「还没到点」—— 晚安卡 20 点后才开放，跑在早上的话本来就打不了。
 
-### Server酱（推荐）
+### 每个任务都要过校验
 
-1. 注册 [sct.ftqq.com](https://sct.ftqq.com/)
-2. 获取 SendKey
-3. 设置 Secrets：`PUSH_TYPE=serverchan`，`PUSH_KEY=你的SendKey`
+```
+网络失败  → error        （请求根本没发出去 / TLS 失败）
+HTTP 非 200 → unverified （接口可能下线）
+返回非 JSON → unverified （说明打到了错误页面）
+业务码非 0 → fail        （登录态失效、活动下线）
+业务码为 0 → ok          （唯一算「完成」的情况）
+```
 
-### PushPlus
+只有 `ok` 才算「本次完成」。`already` 算今日已完成但不算新完成。`unverified` 单独列出，
+既不算成功也不算失败 —— 它表示「需要你去抓包确认」，而不是「假装做完了」。
 
-1. 关注微信公众号「PushPlus推送」
-2. 获取 Token
-3. 设置 Secrets：`PUSH_TYPE=pushplus`，`PUSH_KEY=你的Token`
+### 能力矩阵
 
-### Telegram
+| 任务 | 通道 | 状态 |
+| --- | --- | --- |
+| 读取等级页信息 | HTTP | ✅ 实现，用于验证登录态 |
+| 日签卡 / 晚安卡 / 收集卡打卡 | HTTP | ✅ 实现（实证接口） |
+| 发布空间私密说说 | HTTP | ✅ 实现（`emotion_cgi_publish_v6`，`ugc_right=1` 仅自己可见） |
+| 浏览空间好友动态 | HTTP | ✅ 实现（拉取动态流，「十条」只能如实报命中数） |
+| 连续登录 | 自动 | 登录即累计，无需脚本 |
+| 盲盒签发布 | HTTP | ⏳ 抽签接口未确认 |
+| 农场 / 视频 / 漫剧 / 小游戏 / 小说 / 听歌 / 领券 | **App 内** | ⏭️ HTTP 做不到，明确跳过 |
+| 6 项会员加速 | 付费 | ⏭️ 需付费身份 |
+| 至尊榜 / 等级战令 / 小游戏擂台 | 活动 | ⏭️ 限时活动，未纳入 |
 
-1. 创建 Bot 获取 Token
-2. 获取 Chat ID
-3. 设置 Secrets：`PUSH_TYPE=telegram`，`PUSH_KEY=BotToken|ChatId`
+被跳过的任务不是被删掉，而是在报告里逐条列出并说明原因 —— 这样你能清楚知道
+「今天到底拿到了哪几项、还差哪几项、差的能不能补」。
 
-## ⚠️ 注意事项
+---
 
-1. **Cookie 有效期**：QQ Cookie 中 skey 的有效期约 1-2 天，过期后需重新获取并更新 Secret。这是目前最大的限制。
-2. **风控风险**：腾讯可能对频繁的 API 请求进行风控，建议不要同时在多个地方登录同一账号。
-3. **GitHub Actions 限制**：免费账户每月 2000 分钟，每次执行约 1-2 分钟。
-4. **隐私安全**：Cookie 属于敏感信息，请勿泄露，只存储在 GitHub Secrets 中。
-5. **执行延迟**：GitHub Actions 定时任务可能有几分钟延迟，属正常现象。
-6. **仓库活跃**：GitHub 会暂停不活跃仓库的定时任务，请保持仓库活跃（定期有 commit 或手动执行 workflow）。
+## 快速开始
 
-## 🔧 故障排查
+### 1. 拿 Cookie
 
-| 问题 | 解决方案 |
-|------|---------|
-| Cookie 无效 | 重新获取 Cookie，确保包含 skey |
-| 空间签到跳过 | Cookie 中需要包含 p_skey |
-| 等级信息获取失败 | 检查 skey 是否过期 |
-| Actions 未执行 | 检查仓库是否活跃，GitHub 可能暂停不活跃仓库的定时任务 |
-| 加速任务未生效 | 腾讯可能更新了接口，需等待脚本更新 |
+1. 浏览器打开并登录 [QQ 空间](https://user.qzone.qq.com/)；
+2. `F12` → **Network** → 刷新页面 → 点任意一个请求；
+3. 在 **Request Headers** 里复制 `Cookie` 的完整值；
+4. 确认里面**同时有** `uin` 和 `p_skey`（有 `skey` 也行）。
 
-## 🔑 关于 Cookie 获取的详细说明
+> `p_skey` 是分域的。从 `m.qzone.qq.com` 或 `user.qzone.qq.com` 复制出来的 `p_skey`
+> 可以直接用于 `ti.qq.com` 打卡 —— 这一点已被上面的参考项目验证过。
 
-由于 QQ 现在已不再支持密码直接登录，获取 Cookie 的方式如下：
+### 2. 配 Secret
 
-### 方式一：浏览器 F12（推荐）
+仓库 → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**：
 
-1. 使用 Chrome/Edge 浏览器打开 https://m.qzone.com
-2. 扫码登录 QQ
-3. 按 F12 打开开发者工具
-4. 切换到 **Network（网络）** 标签
-5. 刷新页面，点击任意请求
-6. 在 Request Headers 中找到 `Cookie:` 字段，完整复制
+| 名称 | 必填 | 说明 |
+| --- | --- | --- |
+| `QQ_COOKIE` | ✅ | 上面复制的 Cookie |
+| `PUSH_KEY` | ❌ | 推送 token（PushPlus / Server酱 / Telegram） |
+| `PUSH_TYPE` | ❌ | `pushplus`（默认）/ `serverchan` / `telegram` |
 
-### 方式二：浏览器扩展
+### 3. 手动跑一次
 
-1. 安装 Cookie 管理扩展（如 EditThisCookie、Cookie-Editor）
-2. 登录 m.qzone.com
-3. 使用扩展导出当前站点的 Cookie
-4. 将导出的 Cookie 字符串保存到 GitHub Secrets
+**Actions** → **QQ 每日任务** → **Run workflow**：
 
-## 📄 License
+- 勾上 `diagnose` 只看诊断（**只读探测，不打卡**）；
+- 不勾就是正式执行。
+
+---
+
+## 诊断模式
+
+```bash
+python -m qq_auto --diagnose
+```
+
+它会做三件事，并把每次请求的响应摘要打出来（票据已脱敏）：
+
+1. 请求等级页，判断 Cookie 有没有被接受；
+2. 调用 `SignInMainPage`（**只读，不产生打卡**），打印 `retCode` 和每张卡的状态；
+3. 打印 Cookie 字段名清单（不含值），方便核对缺了哪个。
+
+`retCode=0` 说明通道正常；`retCode=-1` 说明 `skey`/`p_skey` 与该域名不匹配。
+
+---
+
+## 多账号
+
+`QQ_COOKIE` 里可以放多个账号，用**换行**或 `;;` 分隔：
+
+```
+uin=o111111; skey=AAA; p_skey=AAA
+uin=o222222; skey=BBB; p_skey=BBB
+```
+
+脚本会依次跑完，每个账号单独输出一段报告和一条 Job Summary 小节。
+
+---
+
+## 命令行
+
+```bash
+python -m qq_auto --dry-run       # 只列任务清单，不发任何请求
+python -m qq_auto --diagnose      # 只读诊断
+python -m qq_auto                 # 正式执行
+python -m qq_auto --only daily_sign_in,publish_qzone_post
+python -m qq_auto --skip publish_qzone_post
+python -m qq_auto --verbose       # 打印每次请求的响应
+python -m qq_auto --lenient       # 有失败也返回 0
+```
+
+环境变量：`QQ_COOKIE`、`QQ_VERBOSE`、`QQ_ONLY`、`QQ_SKIP`、`QQ_TIMEOUT`、`QQ_LENIENT`、`QQ_DIAGNOSE`。
+
+退出码：有待复核或失败时返回 `1`，让 CI 变红 —— 绿的代表真的做完了。
+
+---
+
+## 排查
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| `缺少可用登录态` | Cookie 里没有 `p_skey`/`skey` | 重新复制完整 Cookie |
+| `retCode=-1` | pskey 与该域不匹配 / 已过期 | 重新登录 QQ 空间再复制 |
+| `晚安卡还没到开放时间` | 20 点前跑 | 正常，等 UTC 16:05 那一次 |
+| `发布被拒 code=-30001` | 空间登录态失效 | 重新登录 `user.qzone.qq.com` |
+| 全部 `unverified` | Cookie 过期 | 跑一次 `--diagnose` 看详情 |
+| 动态流命中 0 条 | 接口结构变更 | 需要重新抓包更新 |
+
+---
+
+## 已知边界
+
+- **App 内任务做不到**：看广告视频、玩小游戏、听歌、看漫剧都需要真实客户端行为，
+  任何纯 HTTP 方案都过不了服务端的行为校验。参考项目
+  [mjkyleo/qq-level-auto](https://github.com/mjkyleo/qq-level-auto) 是用 Android 真机 +
+  uiautomator2 + OCR 点按钮实现的，那套方案需要一台常开的安卓设备，无法在 GitHub Actions 里跑。
+- **Cookie 会过期**：一般几天到几周。过期后跑一次 `--diagnose` 就能看出来，重新复制即可。
+  建议开一个 Issue 提醒，或者靠推送通知兜底。
+- **打卡结果以服务端为准**：脚本每次打完都会重新拉一次 `SignInMainPage` 复核，
+  复核说没打上就是没打上，不会靠本地推断报成功。
+
+## 目录结构
+
+```
+qq_auto/
+├── catalog.py            任务目录（24 项 + 通道裁定）
+├── config.py             Cookie 解析、多账号、pskey 选取
+├── client.py             统一 HTTP 客户端（区分 4 种失败）
+├── reporter.py           汇总 / Job Summary / 推送
+├── cli.py                入口
+└── tasks/
+    ├── base.py           任务基类与状态语义
+    ├── registry.py       目录 ↔ 执行器映射
+    ├── daily_sign_in.py  三张卡打卡（实证）
+    ├── level_info.py     等级页解析
+    └── qzone.py          空间说说 / 动态流
+```
+
+## License
 
 MIT
